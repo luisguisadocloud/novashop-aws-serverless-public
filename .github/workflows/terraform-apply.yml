@@ -1,0 +1,64 @@
+name: Terraform Apply
+
+on:
+  # Automático: al mergear un PR o pushear directo a main
+  push:
+    branches: [main]
+    paths:
+      - 'src/**'
+      - 'terraform/**'
+
+  # Manual: desde la pestaña Actions en GitHub, seleccionando la rama
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: 'Rama a desplegar'
+        required: true
+        default: 'main'
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  apply:
+    name: Apply
+    runs-on: ubuntu-latest
+    # "production" es un environment de GitHub con protection rules opcionales
+    # (ej: aprobación manual antes de ejecutar). Configurarlo en:
+    # Settings → Environments → production
+    environment: production
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          # En dispatch manual usa la rama del input; en push usa la rama del evento
+          ref: ${{ inputs.ref || github.ref }}
+
+      - name: Configurar credenciales AWS (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_ROLE_ARN }}
+          aws-region: us-east-2
+
+      - name: Setup Terraform
+        uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: "~> 1.6"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build Lambda artifacts
+        run: npm ci && npm run build && npm run zip
+
+      - name: Terraform Init
+        run: terraform init -input=false
+        working-directory: terraform
+
+      - name: Terraform Apply
+        run: terraform apply -auto-approve -input=false
+        working-directory: terraform

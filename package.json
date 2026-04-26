@@ -1,0 +1,45 @@
+{
+  "name": "novashop-aws-serverless",
+  "version": "1.0.0",
+  "description": "Serverless order processing backend for NovaShop, built on AWS Lambda, DynamoDB, EventBridge, and Step Functions.",
+  "private": true,
+  "scripts": {
+    "test": "echo \"Error: no test specified\" && exit 1",
+    "build-create": "esbuild src/functions/create-order/app.js --bundle --platform=node --target=node24 --outfile=dist/create-order/app.js",
+    "build-get": "esbuild src/functions/get-order/app.js --bundle --platform=node --target=node24 --outfile=dist/get-order/app.js",
+    "build-project": "esbuild src/functions/project-order-state/app.js --bundle --platform=node --target=node24 --outfile=dist/project-order-state/app.js",
+    "build-reserve": "esbuild src/functions/reserve-inventory/app.js --bundle --platform=node --target=node24 --outfile=dist/reserve-inventory/app.js",
+    "build-authorize": "esbuild src/functions/authorize-payment/app.js --bundle --platform=node --target=node24 --outfile=dist/authorize-payment/app.js",
+    "build-complete": "esbuild src/functions/complete-order/app.js --bundle --platform=node --target=node24 --outfile=dist/complete-order/app.js",
+    "build-fail": "esbuild src/functions/fail-order/app.js --bundle --platform=node --target=node24 --outfile=dist/fail-order/app.js",
+    "build-blocking": "esbuild src/functions/process-order-blocking/app.js --bundle --platform=node --target=node24 --outfile=dist/process-order-blocking/app.js",
+    "build-fraud": "esbuild src/functions/fraud-check/app.js --bundle --platform=node --target=node24 --outfile=dist/fraud-check/app.js",
+    "build-refund": "esbuild src/functions/refund-payment/app.js --bundle --platform=node --target=node24 --outfile=dist/refund-payment/app.js",
+    "build-release": "esbuild src/functions/release-inventory/app.js --bundle --platform=node --target=node24 --outfile=dist/release-inventory/app.js",
+    "zip-create": "zip -j dist/create-order/app.zip dist/create-order/app.js",
+    "zip-get": "zip -j dist/get-order/app.zip dist/get-order/app.js",
+    "zip-project": "zip -j dist/project-order-state/app.zip dist/project-order-state/app.js",
+    "zip-reserve": "zip -j dist/reserve-inventory/app.zip dist/reserve-inventory/app.js",
+    "zip-authorize": "zip -j dist/authorize-payment/app.zip dist/authorize-payment/app.js",
+    "zip-complete": "zip -j dist/complete-order/app.zip dist/complete-order/app.js",
+    "zip-fail": "zip -j dist/fail-order/app.zip dist/fail-order/app.js",
+    "zip-blocking": "zip -j dist/process-order-blocking/app.zip dist/process-order-blocking/app.js",
+    "zip-fraud": "zip -j dist/fraud-check/app.zip dist/fraud-check/app.js",
+    "zip-refund": "zip -j dist/refund-payment/app.zip dist/refund-payment/app.js",
+    "zip-release": "zip -j dist/release-inventory/app.zip dist/release-inventory/app.js",
+    "build": "npm run build-create && npm run build-get && npm run build-project && npm run build-reserve && npm run build-authorize && npm run build-complete && npm run build-fail && npm run build-blocking && npm run build-fraud && npm run build-refund && npm run build-release",
+    "zip": "npm run zip-create && npm run zip-get && npm run zip-project && npm run zip-reserve && npm run zip-authorize && npm run zip-complete && npm run zip-fail && npm run zip-blocking && npm run zip-fraud && npm run zip-refund && npm run zip-release"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "ISC",
+  "dependencies": {
+    "@aws-sdk/client-dynamodb": "^3.1024.0",
+    "@aws-sdk/client-eventbridge": "^3.1024.0",
+    "@aws-sdk/lib-dynamodb": "^3.1024.0",
+    "@aws-sdk/util-dynamodb": "^3.996.2"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.0"
+  }
+}

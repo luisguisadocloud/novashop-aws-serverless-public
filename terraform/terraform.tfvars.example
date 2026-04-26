@@ -1,0 +1,7 @@
+project    = "novashop"
+env        = "dev"
+aws_region = "us-east-2"
+
+# Delay artificial por Lambda del flujo de orden (ms). 0 = desactivado.
+# Útil para simular procesamiento lento y observar el cambio de estados.
+simulated_delay_ms = 3000

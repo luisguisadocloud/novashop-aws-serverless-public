@@ -1,0 +1,251 @@
+openapi: 3.0.3
+
+info:
+  title: NovaShop Orders API
+  description: Backend serverless para procesamiento de órdenes de NovaShop.
+  version: 1.0.0
+
+servers:
+  - url: https://{apiId}.execute-api.us-east-2.amazonaws.com
+    description: API Gateway — producción
+    variables:
+      apiId:
+        default: your-api-id
+
+paths:
+
+  /orders:
+    post:
+      summary: Crear una orden
+      description: >
+        Registra una nueva orden y la envía a procesamiento asíncrono.
+        Responde 202 Accepted de forma inmediata sin esperar que el
+        procesamiento termine.
+      operationId: createOrder
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateOrderRequest'
+            example:
+              customerId: "cust-abc123"
+              items:
+                - sku: "KB-001"
+                  name: "Teclado mecánico TKL"
+                  quantity: 1
+                  unitPrice: 299.00
+                - sku: "AUD-007"
+                  name: "Audífonos inalámbricos"
+                  quantity: 2
+                  unitPrice: 189.00
+              totalAmount: 677.00
+              currency: "PEN"
+      responses:
+        '202':
+          description: Orden recibida y enviada a procesamiento.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateOrderResponse'
+        '400':
+          description: Request inválido.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              examples:
+                missing_customer:
+                  value:
+                    message: "customerId es obligatorio."
+                missing_items:
+                  value:
+                    message: "items debe tener al menos un elemento."
+                invalid_amount:
+                  value:
+                    message: "totalAmount debe ser un número mayor a 0."
+        '500':
+          description: Error interno del servidor.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /orders/{orderId}:
+    get:
+      summary: Consultar el estado de una orden
+      description: >
+        Retorna el estado actual de la orden desde el read model.
+        La respuesta refleja el último evento procesado — puede haber
+        un delay de milisegundos respecto al event store (consistencia eventual).
+      operationId: getOrder
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema:
+            type: string
+            format: uuid
+          description: UUID de la orden generado al crearla.
+      responses:
+        '200':
+          description: Estado actual de la orden.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Order'
+        '400':
+          description: orderId no proporcionado.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Orden no encontrada.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                message: "Orden no encontrada."
+        '500':
+          description: Error interno del servidor.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  schemas:
+
+    CreateOrderRequest:
+      type: object
+      required:
+        - customerId
+        - items
+        - totalAmount
+      properties:
+        customerId:
+          type: string
+          description: Identificador del cliente.
+          example: "cust-abc123"
+        items:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/OrderItem'
+        totalAmount:
+          type: number
+          format: float
+          minimum: 0.01
+          description: Monto total de la orden. Debe ser mayor a 0.
+          example: 677.00
+        currency:
+          type: string
+          default: "PEN"
+          description: Código de moneda ISO 4217.
+          example: "PEN"
+        simulateInventoryFailure:
+          type: boolean
+          default: false
+          description: >
+            Solo para desarrollo. Fuerza un fallo en el paso reserve-inventory.
+        simulatePaymentFailure:
+          type: boolean
+          default: false
+          description: >
+            Solo para desarrollo. Fuerza un fallo en el paso authorize-payment.
+
+    OrderItem:
+      type: object
+      required:
+        - sku
+        - name
+        - quantity
+        - unitPrice
+      properties:
+        sku:
+          type: string
+          description: Código de producto.
+          example: "KB-001"
+        name:
+          type: string
+          description: Nombre del producto.
+          example: "Teclado mecánico TKL"
+        quantity:
+          type: integer
+          minimum: 1
+          description: Cantidad solicitada.
+          example: 1
+        unitPrice:
+          type: number
+          format: float
+          minimum: 0.01
+          description: Precio unitario al momento de la orden.
+          example: 299.00
+
+    CreateOrderResponse:
+      type: object
+      properties:
+        message:
+          type: string
+          example: "Orden recibida y enviada a procesamiento."
+        orderId:
+          type: string
+          format: uuid
+          example: "550e8400-e29b-41d4-a716-446655440000"
+        status:
+          type: string
+          enum: [RECEIVED]
+          example: "RECEIVED"
+
+    Order:
+      type: object
+      properties:
+        orderId:
+          type: string
+          format: uuid
+        customerId:
+          type: string
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/OrderItem'
+        totalAmount:
+          type: number
+          format: float
+        currency:
+          type: string
+        status:
+          type: string
+          enum:
+            - RECEIVED
+            - INVENTORY_RESERVED
+            - PAYMENT_AUTHORIZED
+            - COMPLETED
+            - FAILED
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+        inventoryReservationId:
+          type: string
+          description: Presente cuando status >= INVENTORY_RESERVED.
+        paymentAuthorizationId:
+          type: string
+          description: Presente cuando status >= PAYMENT_AUTHORIZED.
+        shippingRequestId:
+          type: string
+          description: Presente cuando status = COMPLETED.
+        failureReason:
+          type: string
+          description: Presente cuando status = FAILED.
+
+    ErrorResponse:
+      type: object
+      properties:
+        message:
+          type: string
+          description: Descripción del error.
