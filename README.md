@@ -1,6 +1,6 @@
 # NovaShop — AWS Serverless: Lambda · Step Functions · EventBridge · DynamoDB · Terraform
 
-> **Proyecto de enseñanza** — Este sistema fue diseñado y construido como caso de uso práctico para la ponencia técnica **"Serverless moderno: construye arquitecturas escalables con Lambda, Step Functions, EventBridge, DynamoDB y Terraform"**, presentada en el **Developer Day 2 — DMC Institute** por **Luis Guisado** ([@luisguisado.cloud](https://luisguisado.cloud)).
+> **Proyecto de enseñanza.** Este sistema fue diseñado y construido como caso de uso práctico para la ponencia técnica **"Serverless moderno: construye arquitecturas escalables con Lambda, Step Functions, EventBridge, DynamoDB y Terraform"**, presentada en el **Developer Day 2 — DMC Institute** por **Luis Guisado** ([@luisguisado.cloud](https://luisguisado.cloud)).
 >
 > El código, la infraestructura y el frontend demo son de acceso libre con fines educativos.
 >
@@ -10,12 +10,91 @@
 
 NovaShop es una tienda online ficticia que vende teclados mecánicos, auriculares y accesorios de oficina. Su backend de procesamiento de órdenes está construido completamente sobre servicios administrados de AWS, sin servidores que aprovisionar ni mantener.
 
-El proyecto demuestra, en un caso de uso real y completo, cómo combinar **Event Sourcing**, **CQRS**, **Saga Pattern** y **orquestación asíncrona** sobre infraestructura serverless — y cómo hacerla observable en tiempo real desde el frontend.
+El proyecto demuestra, en un caso de uso real y completo, cómo combinar **Event Sourcing**, **CQRS**, **Saga Pattern** y **orquestación asíncrona** sobre infraestructura serverless. También muestra cómo hacerla observable en tiempo real desde el frontend.
+
+### Servicios AWS en uso
+
+| Servicio | Para qué se usa en este proyecto |
+|---|---|
+| **API Gateway** | Expone los endpoints REST: `POST /orders`, `GET /orders/{orderId}` y `POST /orders/blocking` |
+| **Lambda** | Ejecuta la lógica de cada paso del workflow (crear orden, reservar inventario, verificar fraude, autorizar pago, completar, compensar) |
+| **DynamoDB** | Almacena el event store (`novashop-orders`) y el read model (`novashop-orders-state`) |
+| **DynamoDB Streams** | Dispara el proyector de estado cada vez que se escribe un nuevo evento |
+| **EventBridge** | Bus de dominio que desacopla el proyector del orquestador; la regla `novashop-rule` inicia el workflow al recibir `OrderSubmitted` |
+| **Step Functions** | Orquesta el flujo de pasos de negocio y gestiona la saga de compensación ante fallos |
+| **S3** | Almacena el estado remoto de Terraform |
+| **IAM** | Controla los permisos de cada Lambda con roles y políticas específicas por función |
+
+---
+
+## Conceptos base
+
+Antes de entrar a la arquitectura, conviene tener claros los conceptos sobre los que está construido este sistema.
+
+### Serverless
+
+Serverless no significa "sin servidores". Significa que el desarrollador no los gestiona. AWS provisiona, escala y mantiene la infraestructura de cómputo de forma automática. Solo se paga por el tiempo de ejecución real (medido en milisegundos), no por capacidad reservada.
+
+En este proyecto, cada paso del workflow es una **AWS Lambda**: una función que se ejecuta en respuesta a un evento, escala a cero cuando no hay tráfico y puede correr miles de instancias en paralelo sin configuración adicional.
+
+### Arquitectura event-driven
+
+En una arquitectura orientada a eventos, los componentes del sistema no se llaman directamente entre sí. Se comunican mediante **eventos**. Un componente publica que algo ocurrió; otros reaccionan de forma independiente y desacoplada.
+
+```
+Componente A          Bus de eventos          Componente B
+──────────────        ──────────────          ──────────────
+"OrderSubmitted" ──►  novashop-bus   ──────►  Inicia workflow
+```
+
+Esto permite que los componentes evolucionen de forma independiente: agregar un nuevo consumidor (por ejemplo, un servicio de notificaciones) no requiere modificar quien publicó el evento.
+
+### Qué es un evento
+
+Un evento es un hecho que ya ocurrió, expresado en tiempo pasado: `ORDER_SUBMITTED`, `INVENTORY_RESERVED`, `PAYMENT_AUTHORIZED`. No es una instrucción ("reserva el inventario") sino un registro inmutable de algo que sucedió en el sistema, con su timestamp y los datos relevantes del momento.
+
+### Event store
+
+En lugar de guardar solo el estado actual de una orden (`status: "COMPLETED"`), el sistema guarda **cada evento que llevó a ese estado**, en orden cronológico. Esta tabla es el event store: append-only, nunca se modifica un registro existente.
+
+```
+orderId  | version | eventType          | occurredAt
+abc-123  |    1    | ORDER_SUBMITTED    | 2026-04-18T04:24:09Z
+abc-123  |    2    | INVENTORY_RESERVED | 2026-04-18T04:24:13Z
+abc-123  |    3    | PAYMENT_AUTHORIZED | 2026-04-18T04:24:20Z
+abc-123  |    4    | ORDER_COMPLETED    | 2026-04-18T04:24:23Z
+```
+
+### Read model
+
+El read model es una tabla separada que contiene el estado actual de cada orden, derivado de los eventos. Se actualiza con cada nuevo evento y está optimizado para consultas rápidas. El cliente nunca consulta el event store directamente.
+
+```
+orderId  | status          | totalAmount | updatedAt
+abc-123  | ORDER_COMPLETED | 899         | 2026-04-18T04:24:23Z
+```
+
+### Proyector
+
+El proyector es la función responsable de transformar eventos en estado legible. Cada vez que se escribe un nuevo evento en el event store, el proyector lo lee y actualiza el read model con el estado actual de la orden. En este proyecto, esa función es `novashop-project-order-state`: recibe cada evento vía DynamoDB Streams, actualiza `novashop-orders-state` y además publica el evento de dominio en EventBridge para disparar el workflow.
+
+El proyector no toma decisiones de negocio. Solo lee eventos y proyecta su efecto sobre el read model.
+
+### Orquestación vs. coreografía
+
+Dos formas de coordinar pasos en un sistema distribuido:
+
+- **Coreografía:** cada servicio reacciona a eventos y decide qué hacer. No hay un coordinador central. El flujo emerge de las reacciones encadenadas. Flexible, pero difícil de visualizar y depurar.
+- **Orquestación:** un componente central (en este caso, AWS Step Functions) define explícitamente el flujo: qué se ejecuta, en qué orden, y qué pasa si algo falla. El workflow es visible, auditable y manejable.
+
+Este proyecto usa **orquestación** para el workflow de la orden y **eventos** para desacoplar el disparo del workflow del resto del sistema.
 
 ---
 
 ## Tabla de contenidos
 
+- [Estados de una orden](#estados-de-una-orden)
+- [Decisiones de diseño](#decisiones-de-diseño)
 - [Arquitectura](#arquitectura)
 - [Patrones arquitectónicos aplicados](#patrones-arquitectónicos-aplicados)
 - [Event store y read model en DynamoDB](#event-store-y-read-model-en-dynamodb)
@@ -28,6 +107,121 @@ El proyecto demuestra, en un caso de uso real y completo, cómo combinar **Event
 
 ---
 
+## Estados de una orden
+
+Una orden atraviesa los siguientes estados desde que se crea hasta que se resuelve. Cada estado corresponde a un evento escrito en el event store y proyectado al read model.
+
+### Path feliz
+
+```
+ORDER_SUBMITTED
+      │
+      ▼
+INVENTORY_RESERVED
+      │
+      ▼ (solo si totalAmount > 500)
+FRAUD_CHECK_PASSED
+      │
+      ▼
+PAYMENT_AUTHORIZED
+      │
+      ▼
+ORDER_COMPLETED
+```
+
+### Paths de compensación (saga)
+
+Si `ReserveInventory` falla:
+```
+ORDER_SUBMITTED → ORDER_FAILED
+```
+
+Si `FraudCheck` detecta fraude o falla:
+```
+ORDER_SUBMITTED → INVENTORY_RESERVED → ORDER_FAILED
+```
+
+Si `AuthorizePayment` falla:
+```
+ORDER_SUBMITTED → INVENTORY_RESERVED → [FRAUD_CHECK_PASSED] → INVENTORY_RELEASED → ORDER_FAILED
+```
+
+Si `CompleteOrder` falla:
+```
+ORDER_SUBMITTED → INVENTORY_RESERVED → [FRAUD_CHECK_PASSED] → PAYMENT_AUTHORIZED → PAYMENT_REFUNDED → INVENTORY_RELEASED → ORDER_FAILED
+```
+
+| Estado | Evento que lo genera | Lambda responsable |
+|---|---|---|
+| `ORDER_SUBMITTED` | Creación de la orden | `create-order` |
+| `INVENTORY_RESERVED` | Reserva de stock confirmada | `reserve-inventory` |
+| `FRAUD_CHECK_PASSED` | Verificación antifraude superada | `fraud-check` |
+| `PAYMENT_AUTHORIZED` | Cargo autorizado por el gateway | `authorize-payment` |
+| `ORDER_COMPLETED` | Orden procesada exitosamente | `complete-order` |
+| `PAYMENT_REFUNDED` | Compensación: cargo revertido | `refund-payment` |
+| `INVENTORY_RELEASED` | Compensación: stock liberado | `release-inventory` |
+| `ORDER_FAILED` | Orden terminada en fallo | `fail-order` |
+
+---
+
+## Decisiones de diseño
+
+**Guardar eventos en lugar de sobrescribir el estado**
+
+La primera tentación al diseñar esto es simple: una tabla con el estado actual de la orden, y cada paso la actualiza (`status = "COMPLETED"`). Funciona, pero descarta todo el camino que llegó ahí. Si algo falla en producción a las 2am, no sabes qué pasó antes del fallo. Solo ves el estado final.
+
+Con Event Sourcing, cada transición es un registro inmutable con su timestamp. El historial completo siempre está disponible, lo que permite auditoría, depuración precisa y la posibilidad de reconstruir el estado en cualquier punto del tiempo. La contrapartida es más complejidad inicial: dos tablas en lugar de una, y un proyector que las mantiene sincronizadas.
+
+---
+
+**DynamoDB Streams como puente entre escritura y proyección**
+
+Una opción era que cada Lambda, después de escribir su evento, llamara directamente al proyector. Funciona, pero crea acoplamiento: ahora cada función del workflow tiene que saber que existe el proyector, su ARN, y llamarlo explícitamente.
+
+DynamoDB Streams invierte esa dependencia. Cuando se escribe un evento, Streams notifica al proyector automáticamente. La Lambda que escribió no sabe nada de lo que viene después. Además, si el proyector falla, Streams reintenta la entrega. El evento no se pierde.
+
+---
+
+**Dos tablas DynamoDB, no una**
+
+Event store y read model tienen modelos de acceso opuestos. El event store es append-only y se accede por `(orderId, version)`. Nunca se modifica un ítem existente. El read model se sobreescribe en cada evento y se accede solo por `orderId` para devolver el estado actual lo más rápido posible.
+
+Mezclarlos en una sola tabla implicaría comprometer el diseño de claves de partición de ambos lados o agregar lógica condicional que no tiene por qué existir. Mantenerlos separados permite que cada tabla evolucione a su propio ritmo.
+
+---
+
+**EventBridge como desacoplador entre el proyector y Step Functions**
+
+El proyector tiene un trabajo claro: reaccionar a eventos del event store y mantener el read model actualizado. No debería saber que existe Step Functions ni ser responsable de disparar el workflow.
+
+Con EventBridge, el proyector simplemente publica `OrderSubmitted` al bus y sigue su camino. Step Functions escucha ese evento mediante una regla. Si mañana se necesita que un servicio de notificaciones también reaccione a `OrderSubmitted`, se agrega una regla nueva al bus. No hay que tocar el proyector ni ninguna otra función.
+
+---
+
+**Step Functions para orquestar, no coreografía pura**
+
+Con coreografía pura, cada Lambda reaccionaría a un evento del bus y publicaría el siguiente. El flujo emergería de las reacciones encadenadas. Nadie tiene el mapa completo. Eso es elegante cuando los pasos son independientes, pero se complica rápido cuando hay condiciones, reintentos y compensaciones.
+
+En este workflow el orden importa, hay una bifurcación condicional (`totalAmount > 500` → FraudCheck), y cada paso tiene su propia cadena de compensación en caso de fallo. Con coreografía, toda esa lógica quedaría dispersa entre funciones. Con Step Functions, está definida en un solo lugar (el ASL) y es visible en la consola de AWS en tiempo real.
+
+---
+
+**Versiones de eventos como slots fijos por función**
+
+La alternativa natural sería que cada Lambda lea el último evento del event store para saber qué versión usar next. Eso implica una lectura a DynamoDB antes de cada escritura. Latencia extra y un punto de fallo adicional por cada paso del workflow.
+
+En cambio, cada función tiene su versión hardcodeada: `reserve-inventory` siempre escribe `version: 2`, `fraud-check` siempre escribe `version: 3`. Esto funciona porque Step Functions garantiza que los pasos se ejecuten en orden y nunca en paralelo sobre la misma orden. Los gaps entre versiones (`v5 → v10`, `v5 → v20`) son intencionales. Dejan espacio para insertar nuevos pasos en el futuro sin renumerar los existentes.
+
+---
+
+**Terraform sobre despliegue manual o CloudFormation**
+
+Hacer clic en la consola de AWS una vez está bien para explorar. Hacerlo para cada entorno, cada vez que se agrega una Lambda, no escala. El primer deploy manual ya es el último que podrás reproducir exactamente.
+
+Terraform describe toda la infraestructura como código versionable en git. El estado remoto en S3 + DynamoDB permite trabajar en equipo sin colisiones. El módulo `lambda` encapsula función, IAM role y política en un solo bloque reutilizable. Agregar una nueva función al workflow es cuestión de copiar ocho líneas en `main.tf`.
+
+---
+
 ## Arquitectura
 
 La arquitectura está dividida en cinco vistas que muestran el flujo completo de una orden, desde la recepción del request hasta la proyección del estado final.
@@ -36,7 +230,7 @@ La arquitectura está dividida en cinco vistas que muestran el flujo completo de
 
 ![Write path](docs/diagram/arquitecture-p1.png)
 
-El cliente envía `POST /orders` al API Gateway (`novashop-api`), que invoca sincrónicamente `novashop-create-order`. La Lambda escribe el evento `ORDER_SUBMITTED` en la tabla de eventos `novashop-orders` con `version: 1` y devuelve el `orderId` al cliente de forma inmediata — sin esperar a que se procese la orden.
+El cliente envía `POST /orders` al API Gateway (`novashop-api`), que invoca sincrónicamente `novashop-create-order`. La Lambda escribe el evento `ORDER_SUBMITTED` en la tabla de eventos `novashop-orders` con `version: 1` y devuelve el `orderId` al cliente de forma inmediata, sin esperar a que se procese la orden.
 
 ### 2. Disparo del workflow asíncrono
 
@@ -54,7 +248,7 @@ El workflow orquesta la secuencia de pasos de negocio. Cada Lambda escribe un nu
 
 ![Read model projection](docs/diagram/arquitecture-p4.png)
 
-Por cada evento escrito en el event store, el proyector `novashop-project-order-state` actualiza el estado en `novashop-orders-state`. El cliente nunca consulta el event store directamente — solo consulta el read model.
+Por cada evento escrito en el event store, el proyector `novashop-project-order-state` actualiza el estado en `novashop-orders-state`. El cliente nunca consulta el event store directamente. Solo consulta el read model.
 
 ### 5. Read path — `GET /orders/{orderId}`
 
@@ -91,7 +285,7 @@ orderId          | version | eventType           | occurredAt
 40f8807d-c775... |    5    | ORDER_COMPLETED     | 2026-04-18T04:24:23.994Z
 ```
 
-Las versiones no son secuenciales en el sentido de que cada Lambda las lee — son **slots reservados** fijos por función. Esto elimina la necesidad de consultar el estado actual antes de escribir, ya que Step Functions garantiza el orden de ejecución.
+Las versiones no son secuenciales en el sentido de que cada Lambda las lee. Son **slots reservados** fijos por función. Esto elimina la necesidad de consultar el estado actual antes de escribir, ya que Step Functions garantiza el orden de ejecución.
 
 ### CQRS (Command Query Responsibility Segregation)
 
@@ -99,7 +293,7 @@ El sistema separa explícitamente las responsabilidades de escritura y lectura:
 
 - **Write side:** `POST /orders` escribe en el event store. Nunca lee `novashop-orders-state`.
 - **Read side:** `GET /orders/{orderId}` lee únicamente de `novashop-orders-state`. Nunca accede al event store.
-- **Proyector:** `novashop-project-order-state` es el puente — reacciona a los eventos y mantiene actualizado el read model.
+- **Proyector:** `novashop-project-order-state` es el puente. Reacciona a los eventos y mantiene actualizado el read model.
 
 ### Saga Pattern (compensating transactions)
 
@@ -137,7 +331,7 @@ El sistema expone dos modos de integración como contraste didáctico:
 
 La captura muestra una ejecución real. `novashop-orders` (event store) contiene cinco eventos versionados para el mismo `orderId`. `novashop-orders-state` (read model) tiene un único ítem con el estado final proyectado: `ORDER_COMPLETED`, `totalAmount: 899`.
 
-El event store nunca se modifica — solo crece. El read model siempre refleja el último estado conocido.
+El event store nunca se modifica. Solo crece. El read model siempre refleja el último estado conocido.
 
 ---
 
@@ -145,7 +339,7 @@ El event store nunca se modifica — solo crece. El read model siempre refleja e
 
 ![Step Functions execution](docs/diagram/step-function-execution.png)
 
-La captura muestra una ejecución real en la consola de AWS con el path feliz completo: `ReserveInventory → CheckOrderAmount → FraudCheck → AuthorizePayment → CompleteOrder`. Los estados de compensación (`RefundPayment`, `ReleaseInventory`, `FailOrder`) aparecen en gris — definidos en el ASL pero no ejecutados en esta ejecución.
+La captura muestra una ejecución real en la consola de AWS con el path feliz completo: `ReserveInventory → CheckOrderAmount → FraudCheck → AuthorizePayment → CompleteOrder`. Los estados de compensación (`RefundPayment`, `ReleaseInventory`, `FailOrder`) aparecen en gris. Están definidos en el ASL pero no fueron ejecutados en esta ejecución.
 
 El Choice state `CheckOrderAmount` evalúa `$.totalAmount > 500`: si se cumple, enruta hacia `FraudCheck` antes del pago; si no, salta directamente a `AuthorizePayment`.
 
@@ -254,7 +448,7 @@ La autenticación no usa claves de acceso de larga duración. Tanto en CI/CD com
 
 El repositorio tiene dos workflows que implementan el flujo estándar de GitOps para infraestructura:
 
-### `terraform-plan.yml` — Pull Requests
+### `terraform-plan.yml`: Pull Requests
 
 Se dispara cuando un PR hacia `main` modifica archivos en `src/**` o `terraform/**`.
 
@@ -264,7 +458,7 @@ Se dispara cuando un PR hacia `main` modifica archivos en `src/**` o `terraform/
 
 El PR no puede mergearse si el plan falla.
 
-### `terraform-apply.yml` — Merge a main
+### `terraform-apply.yml`: Merge a main
 
 Se dispara al mergear un PR a `main`, o manualmente vía `workflow_dispatch`.
 
@@ -342,4 +536,4 @@ Estas mejoras están intencionalmente fuera del alcance del proyecto educativo a
 **Luis Guisado**
 Cloud & Backend Engineer · [luisguisado.cloud](https://luisguisado.cloud)
 
-Ponente invitado — Developer Day 2, DMC Institute
+Ponente invitado, Developer Day 2, DMC Institute
