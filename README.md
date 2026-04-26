@@ -3,6 +3,8 @@
 > **Proyecto de enseñanza.** Este sistema fue diseñado y construido como caso de uso práctico para la ponencia técnica **"Serverless moderno: construye arquitecturas escalables con Lambda, Step Functions, EventBridge, DynamoDB y Terraform"**, presentada en el **Developer Day 2 — DMC Institute** por **Luis Guisado** ([@luisguisado.cloud](https://luisguisado.cloud)).
 >
 > El código, la infraestructura y el frontend demo son de acceso libre con fines educativos.
+
+[![Ver presentación](docs/ppt-preview.png)](https://docs.google.com/presentation/d/1RBrJG_mhpBDhKWkmI3dgtO8nfYdv1_3j/edit?usp=drive_link&ouid=113793109019237941661&rtpof=true&sd=true)
 >
 > **Aviso:** "NovaShop" es un nombre ficticio elegido aleatoriamente para este caso de uso. No representa ni tiene ninguna relación con ninguna empresa, marca o producto real que pueda tener ese nombre.
 
