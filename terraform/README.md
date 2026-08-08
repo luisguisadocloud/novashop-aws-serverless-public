@@ -41,19 +41,19 @@ terraform/
 
 Cuando Terraform crea recursos en AWS, necesita recordar qué creó, con qué configuración, y cuál es el ID de cada recurso en AWS. Esa memoria es el **estado**, y se guarda en un archivo `terraform.tfstate`.
 
-Sin ese archivo, Terraform no sabe si los recursos ya existen o no. Si lo pierdes, pierdes la capacidad de gestionar la infraestructura con Terraform.
+Sin ese archivo, Terraform no sabe si los recursos ya existen o no. Perderlo significa perder la capacidad de gestionar la infraestructura con Terraform.
 
 ### Estado local
 
-Por defecto, `terraform.tfstate` se guarda en tu disco, en la misma carpeta donde corres `terraform apply`. Es la opción más simple y funciona bien para explorar o aprender.
+Por defecto, `terraform.tfstate` se guarda en el disco local, en la misma carpeta donde se ejecuta `terraform apply`. Es la opción más simple y funciona bien para explorar o aprender.
 
-**El problema**: el archivo vive solo en tu máquina. Si trabajas en equipo, otro desarrollador no tiene ese archivo. Si formateas la máquina o el archivo se corrompe, perdiste el estado. Y si dos personas corren `apply` al mismo tiempo, el estado se corrompe.
+**El problema**: el archivo vive solo en esa máquina. Al trabajar en equipo, el resto no tiene ese archivo. Si se formatea la máquina o el archivo se corrompe, se pierde el estado. Y si dos personas ejecutan `apply` al mismo tiempo, el estado se corrompe.
 
 ### Estado remoto
 
 El estado remoto guarda `terraform.tfstate` en un lugar compartido y duradero — en este caso un **bucket S3**.
 
-**S3** resuelve el problema de durabilidad y acceso: el archivo vive en AWS, con versionado activado (puedes recuperar versiones anteriores si algo sale mal) y cifrado en reposo.
+**S3** resuelve el problema de durabilidad y acceso: el archivo vive en AWS, con versionado activado (permite recuperar versiones anteriores si algo sale mal) y cifrado en reposo.
 
 Pero S3 no resuelve el problema de concurrencia: si dos personas corren `apply` al mismo tiempo, ambas leen el mismo estado, hacen cambios, y la que termina última sobreescribe el trabajo de la otra.
 
@@ -73,9 +73,9 @@ S3 + DynamoDB juntos resuelven los tres problemas: durabilidad, acceso compartid
 
 ### Por qué existe la carpeta bootstrap
 
-Aquí está el problema del huevo y la gallina: para guardar el estado en S3, el bucket S3 tiene que existir primero. Pero si usas Terraform para crear ese bucket, ¿dónde guardas el estado de *ese* Terraform?
+Aquí está el problema del huevo y la gallina: para guardar el estado en S3, el bucket S3 tiene que existir primero. Pero si se usa Terraform para crear ese bucket, ¿dónde se guarda el estado de *ese* Terraform?
 
-La solución estándar es separarlo: los recursos de infraestructura del estado (el bucket y la tabla DynamoDB) se crean con su propio Terraform independiente, que tiene su propio estado local. Esos recursos son estables — los creas una vez y casi nunca los tocas. El resto del proyecto (Lambdas, DynamoDB, API Gateway, etc.) usa el estado remoto que esos recursos proveen.
+La solución estándar es separarlo: los recursos de infraestructura del estado (el bucket y la tabla DynamoDB) se crean con su propio Terraform independiente, que tiene su propio estado local. Esos recursos son estables: se crean una vez y casi nunca se tocan. El resto del proyecto (Lambdas, DynamoDB, API Gateway, etc.) usa el estado remoto que esos recursos proveen.
 
 ```
 bootstrap/          ← estado local, se crea una sola vez
@@ -89,17 +89,17 @@ terraform/          ← estado remoto en ese bucket S3
 
 No. Hay dos caminos válidos:
 
-**Camino A — empezar directo con estado remoto** (recomendado si ya sabes que vas a usar remoto):
-1. Crea el bootstrap.
-2. Configura `backend.tf` antes del primer `terraform init`.
-3. Corre `terraform init` → Terraform ya empieza con estado remoto desde el inicio.
+**Camino A — empezar directo con estado remoto** (recomendado cuando ya está decidido usar remoto):
+1. Crear el bootstrap.
+2. Configurar `backend.tf` antes del primer `terraform init`.
+3. Ejecutar `terraform init` → Terraform ya empieza con estado remoto desde el inicio.
 
 **Camino B — empezar local y migrar** (útil para explorar primero):
-1. Deja `backend.tf` comentado y trabaja con estado local.
-2. Cuando quieras migrar: crea el bootstrap, configura `backend.tf`, y corre `terraform init -migrate-state`.
+1. Dejar `backend.tf` comentado y trabajar con estado local.
+2. Para migrar: crear el bootstrap, configurar `backend.tf`, y ejecutar `terraform init -migrate-state`.
 3. Terraform copia el estado local al bucket S3 y desde ese punto usa el remoto.
 
-No hay una regla que diga "siempre local primero". Lo local es solo el default cuando no configuras ningún backend.
+No hay una regla que diga "siempre local primero". Lo local es solo el default cuando no se configura ningún backend.
 
 ---
 
@@ -150,7 +150,7 @@ Continúa con los pasos de build y despliegue de abajo.
 
 ## Opción B — Despliegue con estado local (para explorar)
 
-Si quieres probar sin configurar el estado remoto primero, deja `backend.tf` comentado y sigue directamente con los pasos de abajo.
+Para probar sin configurar el estado remoto primero, dejar `backend.tf` comentado y continuar directamente con los pasos de abajo.
 
 ### 1. Buildear las Lambdas
 
@@ -167,7 +167,7 @@ npm run zip
 
 ```bash
 cp terraform/terraform.tfvars.example terraform/terraform.tfvars
-# Editar terraform.tfvars si necesitas cambiar región o entorno
+# Editar terraform.tfvars si es necesario cambiar región o entorno
 ```
 
 ### 3. Autenticación AWS
@@ -221,7 +221,7 @@ Ejemplo: `novashop-dev-create-order`, `novashop-dev-orders`, `novashop-dev-bus`.
 
 ## Actualizar el código de una Lambda
 
-Terraform no ejecuta tu código JavaScript ni lo "sube mágicamente" desde `src/`. Lo que realmente despliega en Lambda es un **archivo zip** ya construido. La conexión entre tu código local y AWS ocurre por estos campos del módulo `lambda`:
+Terraform no ejecuta el código JavaScript ni lo "sube mágicamente" desde `src/`. Lo que realmente despliega en Lambda es un **archivo zip** ya construido. La conexión entre el código local y AWS ocurre por estos campos del módulo `lambda`:
 
 ```hcl
 resource "aws_lambda_function" "this" {
@@ -287,7 +287,7 @@ Terraform no sabe que `src/functions/create-order/app.js` existe. Para Terraform
 dist/create-order/app.zip
 ```
 
-Si modificas `src/functions/create-order/app.js` pero olvidas ejecutar:
+Si se modifica `src/functions/create-order/app.js` pero se olvida ejecutar:
 
 ```bash
 npm run build && npm run zip
@@ -406,7 +406,7 @@ En el repositorio: **Settings → Secrets and variables → Actions → New repo
 
 **3. (Opcional) Configurar el environment `production`**
 
-El workflow de apply usa `environment: production`. Si lo creas en **Settings → Environments → New environment**, puedes añadir una regla de aprobación manual antes de cada deploy.
+El workflow de apply usa `environment: production`. Si se crea en **Settings → Environments → New environment**, se puede añadir una regla de aprobación manual antes de cada deploy.
 
 ---
 

@@ -170,7 +170,7 @@ ORDER_SUBMITTED → INVENTORY_RESERVED → [FRAUD_CHECK_PASSED] → PAYMENT_AUTH
 
 **Guardar eventos en lugar de sobrescribir el estado**
 
-La primera tentación al diseñar esto es simple: una tabla con el estado actual de la orden, y cada paso la actualiza (`status = "COMPLETED"`). Funciona, pero descarta todo el camino que llegó ahí. Si algo falla en producción a las 2am, no sabes qué pasó antes del fallo. Solo ves el estado final.
+La primera tentación al diseñar esto es simple: una tabla con el estado actual de la orden, y cada paso la actualiza (`status = "COMPLETED"`). Funciona, pero descarta todo el camino que llegó ahí. Si algo falla en producción a las 2am, no se sabe qué pasó antes del fallo. Solo se ve el estado final.
 
 Con Event Sourcing, cada transición es un registro inmutable con su timestamp. El historial completo siempre está disponible, lo que permite auditoría, depuración precisa y la posibilidad de reconstruir el estado en cualquier punto del tiempo. La contrapartida es más complejidad inicial: dos tablas en lugar de una, y un proyector que las mantiene sincronizadas.
 
@@ -472,7 +472,7 @@ Se dispara al mergear un PR a `main`, o manualmente vía `workflow_dispatch`.
 
 ## Despliegue local
 
-Si preferís desplegar sin CI/CD:
+Si prefieres desplegar sin CI/CD:
 
 ```bash
 # Instalar dependencias
