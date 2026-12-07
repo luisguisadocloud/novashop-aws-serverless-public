@@ -20,9 +20,9 @@ El proyecto demuestra, en un caso de uso real y completo, cómo combinar **Event
 |---|---|
 | **API Gateway** | Expone los endpoints REST: `POST /orders`, `GET /orders/{orderId}` y `POST /orders/blocking` |
 | **Lambda** | Ejecuta la lógica de cada paso del workflow (crear orden, reservar inventario, verificar fraude, autorizar pago, completar, compensar) |
-| **DynamoDB** | Almacena el event store (`novashop-orders`) y el read model (`novashop-orders-state`) |
+| **DynamoDB** | Almacena el event store (`novashop-dev-orders`) y el read model (`novashop-dev-orders-state`) |
 | **DynamoDB Streams** | Dispara el proyector de estado cada vez que se escribe un nuevo evento |
-| **EventBridge** | Bus de dominio que desacopla el proyector del orquestador; la regla `novashop-rule` inicia el workflow al recibir `OrderSubmitted` |
+| **EventBridge** | Bus de dominio que desacopla el proyector del orquestador; la regla `novashop-dev-order-submitted` inicia el workflow al recibir `OrderSubmitted` |
 | **Step Functions** | Orquesta el flujo de pasos de negocio y gestiona la saga de compensación ante fallos |
 | **S3** | Almacena el estado remoto de Terraform |
 | **IAM** | Controla los permisos de cada Lambda con roles y políticas específicas por función |
@@ -46,7 +46,7 @@ En una arquitectura orientada a eventos, los componentes del sistema no se llama
 ```
 Componente A          Bus de eventos          Componente B
 ──────────────        ──────────────          ──────────────
-"OrderSubmitted" ──►  novashop-bus   ──────►  Inicia workflow
+"OrderSubmitted" ──►  novashop-dev-bus ────►  Inicia workflow
 ```
 
 Esto permite que los componentes evolucionen de forma independiente: agregar un nuevo consumidor (por ejemplo, un servicio de notificaciones) no requiere modificar quien publicó el evento.
@@ -78,7 +78,7 @@ abc-123  | ORDER_COMPLETED | 899         | 2026-04-18T04:24:23Z
 
 ### Proyector
 
-El proyector es la función responsable de transformar eventos en estado legible. Cada vez que se escribe un nuevo evento en el event store, el proyector lo lee y actualiza el read model con el estado actual de la orden. En este proyecto, esa función es `novashop-project-order-state`: recibe cada evento vía DynamoDB Streams, actualiza `novashop-orders-state` y además publica el evento de dominio en EventBridge para disparar el workflow.
+El proyector es la función responsable de transformar eventos en estado legible. Cada vez que se escribe un nuevo evento en el event store, el proyector lo lee y actualiza el read model con el estado actual de la orden. En este proyecto, esa función es `novashop-dev-project-order-state`: recibe cada evento vía DynamoDB Streams, actualiza `novashop-dev-orders-state` y además publica el evento de dominio en EventBridge para disparar el workflow.
 
 El proyector no toma decisiones de negocio. Solo lee eventos y proyecta su efecto sobre el read model.
 
@@ -228,35 +228,37 @@ Terraform describe toda la infraestructura como código versionable en git. El e
 
 La arquitectura está dividida en cinco vistas que muestran el flujo completo de una orden, desde la recepción del request hasta la proyección del estado final.
 
+> Los nombres de recursos siguen el formato `<project>-<env>-<componente>`. Los que aparecen en este README corresponden a los valores por defecto (`project = "novashop"`, `env = "dev"`).
+
 ### 1. Write path — `POST /orders`
 
 ![Write path](docs/diagram/arquitecture-p1.png)
 
-El cliente envía `POST /orders` al API Gateway (`novashop-api`), que invoca sincrónicamente `novashop-create-order`. La Lambda escribe el evento `ORDER_SUBMITTED` en la tabla de eventos `novashop-orders` con `version: 1` y devuelve el `orderId` al cliente de forma inmediata, sin esperar a que se procese la orden.
+El cliente envía `POST /orders` al API Gateway (`novashop-dev-api`), que invoca sincrónicamente `novashop-dev-create-order`. La Lambda escribe el evento `ORDER_SUBMITTED` en la tabla de eventos `novashop-dev-orders` con `version: 1` y devuelve el `orderId` al cliente de forma inmediata, sin esperar a que se procese la orden.
 
 ### 2. Disparo del workflow asíncrono
 
 ![Event-driven dispatch](docs/diagram/arquitecture-p2.png)
 
-La escritura en `novashop-orders` activa **DynamoDB Streams**, que invoca `novashop-project-order-state`. Esta Lambda cumple dos roles: proyecta el estado actual en `novashop-orders-state` (read model) y publica el evento de dominio `OrderSubmitted` en el bus `novashop-bus`. La regla `novashop-rule` escucha ese evento y dispara la ejecución del state machine `novashop-order-workflow` en Step Functions.
+La escritura en `novashop-dev-orders` activa **DynamoDB Streams**, que invoca `novashop-dev-project-order-state`. Esta Lambda cumple dos roles: proyecta el estado actual en `novashop-dev-orders-state` (read model) y publica el evento de dominio `OrderSubmitted` en el bus `novashop-dev-bus`. La regla `novashop-dev-order-submitted` escucha ese evento y dispara la ejecución del state machine `novashop-dev-order-workflow` en Step Functions.
 
 ### 3. Workflow de orquestación y saga de compensación
 
 ![Step Functions workflow](docs/diagram/arquitecture-p3.png)
 
-El workflow orquesta la secuencia de pasos de negocio. Cada Lambda escribe un nuevo evento versionado en `novashop-orders`, lo que a su vez reactiva el proyector vía Streams. Si cualquier paso falla, se ejecuta la cadena de compensación correspondiente.
+El workflow orquesta la secuencia de pasos de negocio. Cada Lambda escribe un nuevo evento versionado en `novashop-dev-orders`, lo que a su vez reactiva el proyector vía Streams. Si cualquier paso falla, se ejecuta la cadena de compensación correspondiente.
 
 ### 4. Proyección del read model en cada evento
 
 ![Read model projection](docs/diagram/arquitecture-p4.png)
 
-Por cada evento escrito en el event store, el proyector `novashop-project-order-state` actualiza el estado en `novashop-orders-state`. El cliente nunca consulta el event store directamente. Solo consulta el read model.
+Por cada evento escrito en el event store, el proyector `novashop-dev-project-order-state` actualiza el estado en `novashop-dev-orders-state`. El cliente nunca consulta el event store directamente. Solo consulta el read model.
 
 ### 5. Read path — `GET /orders/{orderId}`
 
 ![Read path](docs/diagram/arquitecture-p5.png)
 
-El cliente realiza polling sobre `GET /orders/{orderId}`. El API Gateway invoca `novashop-get-order`, que hace un `GetItem` directo sobre `novashop-orders-state` y retorna el estado actual. La lectura es O(1) independientemente del número de eventos acumulados.
+El cliente realiza polling sobre `GET /orders/{orderId}`. El API Gateway invoca `novashop-dev-get-order`, que hace un `GetItem` directo sobre `novashop-dev-orders-state` y retorna el estado actual. La lectura es O(1) independientemente del número de eventos acumulados.
 
 ### Servicios AWS utilizados
 
@@ -264,7 +266,7 @@ El cliente realiza polling sobre `GET /orders/{orderId}`. El API Gateway invoca 
 |---|---|
 | API Gateway | Expone `POST /orders` y `GET /orders/{orderId}` |
 | Lambda | Lógica de negocio de cada paso del workflow |
-| DynamoDB | Event store (`novashop-orders`) y read model (`novashop-orders-state`) |
+| DynamoDB | Event store (`novashop-dev-orders`) y read model (`novashop-dev-orders-state`) |
 | DynamoDB Streams | Trigger reactivo para el proyector de estado |
 | EventBridge | Bus de dominio que desacopla proyector y orquestador |
 | Step Functions | Orquestación del workflow con soporte de saga |
@@ -276,7 +278,7 @@ El cliente realiza polling sobre `GET /orders/{orderId}`. El API Gateway invoca 
 
 ### Event Sourcing
 
-El estado de cada orden no se almacena como un registro mutable. En cambio, cada transición de estado genera un **evento inmutable** que se escribe como un nuevo ítem en `novashop-orders` con una `version` incremental. El estado actual se deriva leyendo o proyectando esa secuencia de eventos.
+El estado de cada orden no se almacena como un registro mutable. En cambio, cada transición de estado genera un **evento inmutable** que se escribe como un nuevo ítem en `novashop-dev-orders` con una `version` incremental. El estado actual se deriva leyendo o proyectando esa secuencia de eventos.
 
 ```
 orderId          | version | eventType           | occurredAt
@@ -293,9 +295,9 @@ Las versiones no son secuenciales en el sentido de que cada Lambda las lee. Son 
 
 El sistema separa explícitamente las responsabilidades de escritura y lectura:
 
-- **Write side:** `POST /orders` escribe en el event store. Nunca lee `novashop-orders-state`.
-- **Read side:** `GET /orders/{orderId}` lee únicamente de `novashop-orders-state`. Nunca accede al event store.
-- **Proyector:** `novashop-project-order-state` es el puente. Reacciona a los eventos y mantiene actualizado el read model.
+- **Write side:** `POST /orders` escribe en el event store. Nunca lee `novashop-dev-orders-state`.
+- **Read side:** `GET /orders/{orderId}` lee únicamente de `novashop-dev-orders-state`. Nunca accede al event store.
+- **Proyector:** `novashop-dev-project-order-state` es el puente. Reacciona a los eventos y mantiene actualizado el read model.
 
 ### Saga Pattern (compensating transactions)
 
@@ -321,7 +323,7 @@ Cada Lambda de compensación escribe su propio evento en el event store (`PAYMEN
 
 El sistema expone dos modos de integración como contraste didáctico:
 
-- **Flujo bloqueante (`POST /orders/blocking`):** La Lambda `novashop-process-order-blocking` procesa la orden completamente dentro de la misma invocación y devuelve la respuesta solo cuando termina. El cliente espera bloqueado hasta 29 segundos (límite de API Gateway). Simple de implementar, pero frágil bajo carga o fallos.
+- **Flujo bloqueante (`POST /orders/blocking`):** La Lambda `novashop-dev-process-order-blocking` procesa la orden completamente dentro de la misma invocación y devuelve la respuesta solo cuando termina. El cliente espera bloqueado hasta 29 segundos (límite de API Gateway). Simple de implementar, pero frágil bajo carga o fallos.
 
 - **Flujo observable (`POST /orders` + polling):** La API devuelve el `orderId` en milisegundos. El cliente hace polling sobre `GET /orders/{orderId}` para observar las transiciones de estado en tiempo real. Tolerante a fallos, escalable horizontalmente y desacoplado.
 
@@ -331,7 +333,7 @@ El sistema expone dos modos de integración como contraste didáctico:
 
 ![DynamoDB events view](docs/diagram/events-view-dynamodb.png)
 
-La captura muestra una ejecución real. `novashop-orders` (event store) contiene cinco eventos versionados para el mismo `orderId`. `novashop-orders-state` (read model) tiene un único ítem con el estado final proyectado: `ORDER_COMPLETED`, `totalAmount: 899`.
+La captura muestra una ejecución real. `novashop-dev-orders` (event store) contiene cinco eventos versionados para el mismo `orderId`. `novashop-dev-orders-state` (read model) tiene un único ítem con el estado final proyectado: `ORDER_COMPLETED`, `totalAmount: 899`.
 
 El event store nunca se modifica. Solo crece. El read model siempre refleja el último estado conocido.
 
@@ -376,12 +378,12 @@ novashop-aws-serverless/
 │   ├── modules/
 │   │   ├── lambda/                  # Módulo reutilizable: función + IAM role + policy
 │   │   ├── dynamodb/                # Módulo de tabla con Streams opcional
-│   │   ├── step_functions/          # State machine + ASL template + IAM
+│   │   ├── step_functions/          # State machine + IAM
+│   │   │   └── asl.tpl.json         # Amazon States Language del workflow
 │   │   ├── api_gateway/             # REST API con rutas y permisos Lambda
 │   │   └── eventbridge/             # Bus + regla de routing
 │   ├── main.tf                      # Composición de todos los módulos
-│   ├── iam.tf                       # Políticas IAM por función
-│   └── asl.tpl.json                 # Amazon States Language del workflow
+│   └── iam.tf                       # Políticas IAM por función
 ├── .github/
 │   └── workflows/
 │       ├── terraform-plan.yml       # Se ejecuta en Pull Requests
@@ -506,7 +508,7 @@ Estas mejoras están intencionalmente fuera del alcance del proyecto educativo a
 
 ### Seguridad y least privilege
 
-- **Políticas IAM por recurso:** Las políticas actuales son amplias por simplicidad educativa. En producción, cada Lambda debería tener acceso únicamente a las tablas y acciones que necesita (`dynamodb:PutItem` sobre `arn:aws:dynamodb:...:table/novashop-orders` específicamente).
+- **Políticas IAM por recurso:** Las políticas actuales son amplias por simplicidad educativa. En producción, cada Lambda debería tener acceso únicamente a las tablas y acciones que necesita (`dynamodb:PutItem` sobre `arn:aws:dynamodb:...:table/novashop-dev-orders` específicamente).
 - **Secrets Manager:** Las variables de entorno con nombres de tabla son seguras, pero credenciales hacia sistemas externos (Stripe, Culqi) deben ir en AWS Secrets Manager, no en variables de entorno.
 
 ### Observabilidad
@@ -518,7 +520,7 @@ Estas mejoras están intencionalmente fuera del alcance del proyecto educativo a
 ### Escalabilidad y costo
 
 - **Provisioned Concurrency:** Para las Lambdas en el camino crítico (`create-order`, `get-order`) en horarios de pico, para eliminar cold starts.
-- **DynamoDB TTL en el read model:** Agregar un TTL de 30-90 días en `novashop-orders-state` para purgar automáticamente órdenes antiguas sin operaciones batch.
+- **DynamoDB TTL en el read model:** Agregar un TTL de 30-90 días en `novashop-dev-orders-state` para purgar automáticamente órdenes antiguas sin operaciones batch.
 - **Batching en Streams:** Ajustar `batch_size` y `maximum_batching_window_in_seconds` en el event source mapping de DynamoDB Streams para reducir invocaciones del proyector bajo alta carga.
 
 ### Integración real
